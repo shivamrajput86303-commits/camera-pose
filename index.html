@@ -17,6 +17,9 @@ button,.round{font:inherit;color:var(--ink);background:var(--glass);border:0;bor
 .round img{width:100%;height:100%;object-fit:cover}
 #status{position:fixed;top:calc(14px + env(safe-area-inset-top,0px));left:12px;right:76px;justify-self:start;background:var(--glass);border-radius:18px;padding:10px 16px}
 #flip{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));right:12px;width:50px;height:50px;font-size:24px}
+#solo{position:fixed;top:calc(72px + env(safe-area-inset-top,0px));right:12px;width:50px;height:50px;font-size:13px}
+#solo[aria-pressed=true]{background:var(--accent);color:var(--on)}
+#count{position:fixed;inset:0;display:grid;place-items:center;font-size:30vmin;font-weight:900;text-shadow:0 4px 24px #000;pointer-events:none}
 #bar{position:fixed;left:0;right:0;bottom:0;padding:12px 24px calc(24px + env(safe-area-inset-bottom,0px));display:grid;gap:14px;justify-items:center}
 #fade{width:min(260px,70%);accent-color:var(--accent)}
 #controls{display:flex;align-items:center;justify-content:space-between;width:min(360px,100%)}
@@ -39,6 +42,8 @@ input[type=file]{display:none}
 <canvas id="view"></canvas>
 <div id="status" aria-live="polite">Opening camera…</div>
 <button id="flip" aria-label="Switch camera">⟲</button>
+<button id="solo" aria-pressed="false" aria-label="Solo auto timer">Solo</button>
+<div id="count" hidden></div>
 <div id="bar">
   <input id="fade" type="range" min="0" max="80" value="35" aria-label="Pose photo transparency" hidden>
   <div id="controls">
@@ -69,6 +74,7 @@ const SEGMENTS=[[11,13,"left upper arm"],[13,15,"left forearm"],[12,14,"right up
 const SWAP={11:12,12:11,13:14,14:13,15:16,16:15,23:24,24:23,25:26,26:25,27:28,28:27};
 let imageModel,videoModel,refPose=null,facing="user",last=0,paused=false;
 let crop={x:0,y:0,w:0,h:0},current=null;
+let solo=false,since=0,good=0; // solo timer: when it started, last time the pose was 95%+
 
 // Photos are kept in the browser's own database on this device
 const dbReady=new Promise((ok,no)=>{
@@ -156,8 +162,12 @@ function drawCamera(mirror){
   ctx.restore();
 }
 
+function stopTimer(){since=0;$("count").hidden=true;}
+
 function loop(now){
   requestAnimationFrame(loop);
+  // Stop the countdown if the pose was lost for more than half a second
+  if(since&&(!solo||paused||now-good>500))stopTimer();
   if(paused||video.readyState<2||now-last<40)return;
   last=now;
   const mirror=facing==="user";
@@ -188,8 +198,17 @@ function loop(now){
   const score=Math.round(total/count);
   $("shutter").style.setProperty("--p",score);
   if(mirror)worst=worst.replace(/left|right/,m=>m==="left"?"right":"left");
-  // Photos are taken only with the shutter button
-  say(low>=75?"Perfect pose! Tap the button":`${score}% · fix your ${worst}`);
+  if(solo&&score>=95){
+    good=now;since||=now;
+    const left=Math.ceil((3000-(now-since))/1000);
+    if(left<=0){stopTimer();capture();return;}
+    $("count").textContent=left;$("count").hidden=false;
+    say("Hold still…");
+  }else if(!since){
+    // Without solo mode, photos are taken only with the shutter button
+    if(solo)say(`${score}% · reach 95%, fix your ${worst}`);
+    else say(low>=75?"Perfect pose! Tap the button":`${score}% · fix your ${worst}`);
+  }
 }
 
 async function capture(){
@@ -203,6 +222,11 @@ async function capture(){
 }
 
 $("shutter").onclick=capture;
+$("solo").onclick=()=>{
+  solo=!solo;stopTimer();
+  $("solo").setAttribute("aria-pressed",solo);
+  if(solo&&!refPose)say("Pick a pose first with + Pose");
+};
 $("last").onclick=()=>{paused=true;$("gallery").hidden=false;refresh();};
 $("back").onclick=()=>{$("gallery").hidden=true;paused=false;};
 $("close").onclick=()=>{$("preview").hidden=true;paused=!$("gallery").hidden;};
