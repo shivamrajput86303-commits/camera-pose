@@ -35,6 +35,7 @@ input[type=file]{display:none}
   <button id="flip" disabled>Switch camera</button>
 </div>
 <img id="ref" alt="Your reference pose" hidden>
+<label>Photo overlay <input id="fade" type="range" min="0" max="80" value="35"></label>
 <div id="status" aria-live="polite">Loading the pose model…</div>
 <progress id="score" max="100" value="0"></progress>
 <canvas id="view" width="640" height="480"></canvas>
@@ -52,8 +53,7 @@ video.playsInline=true;video.muted=true;
 const SEGMENTS=[[11,13,"left upper arm"],[13,15,"left forearm"],[12,14,"right upper arm"],[14,16,"right forearm"],
  [23,25,"left thigh"],[25,27,"left shin"],[24,26,"right thigh"],[26,28,"right shin"],[11,12,"shoulders"]];
 const SWAP={11:12,12:11,13:14,14:13,15:16,16:15,23:24,24:23,25:26,26:25,27:28,28:27};
-const MATCH=85,HOLD=1500;
-let imageModel,videoModel,refPose=null,facing="user",held=0,last=0,paused=false,running=false;
+let imageModel,videoModel,refPose=null,facing="user",last=0,paused=false,running=false;
 
 try{
   const files=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
@@ -79,7 +79,7 @@ $("file").onchange=async e=>{
   const pts=found&&toPoints(found,img.naturalWidth,img.naturalHeight,false);
   if(!pts||!SEGMENTS.slice(0,8).some(([a,b])=>pts[a].v>.5&&pts[b].v>.5)){
     $("status").textContent="No clear body pose found. Try a photo showing arms or legs.";return;}
-  refPose=pts;held=0;$("start").disabled=false;
+  refPose=pts;$("start").disabled=false;
   $("status").textContent=running?"New pose ready. Copy it.":"Pose ready. Tap Start camera.";
 };
 
@@ -99,8 +99,8 @@ if(window.claude?.use)$("save").onclick=async e=>{
   const data=await(await new Promise(done=>{const i=$("shot"),c=document.createElement("canvas");c.width=i.naturalWidth;c.height=i.naturalHeight;c.getContext("2d").drawImage(i,0,0);c.toBlob(b=>done(new Response(b)),"image/jpeg",.92);})).blob();
   try{(await window.claude.use("downloads"))?.save({filename:"pose.jpg",data}).catch(()=>{});}catch{}
 };
-$("flip").onclick=()=>{facing=facing==="user"?"environment":"user";held=0;startCamera();};
-$("again").onclick=()=>{paused=false;held=0;$("result").hidden=true;canvas.hidden=false;};
+$("flip").onclick=()=>{facing=facing==="user"?"environment":"user";startCamera();};
+$("again").onclick=()=>{paused=false;$("result").hidden=true;canvas.hidden=false;};
 
 function drawFrame(w,h,mirror){
   ctx.save();
@@ -111,14 +111,19 @@ function drawFrame(w,h,mirror){
 
 function loop(now){
   requestAnimationFrame(loop);
-  const dt=Math.min(now-last,200);
-  if(paused||!refPose||video.readyState<2||dt<60)return;
+  if(paused||!refPose||video.readyState<2||now-last<60)return;
   last=now;
   const w=video.videoWidth,h=video.videoHeight,mirror=facing==="user";
   if(canvas.width!==w){canvas.width=w;canvas.height=h;}
   const found=videoModel.detectForVideo(video,now).landmarks[0];
   drawFrame(w,h,mirror);
-  if(!found){held=0;$("score").value=0;$("status").textContent="Step into the frame.";return;}
+  // See-through reference photo on top of the camera, fitted without stretching
+  const img=$("ref"),k=Math.min(w/img.naturalWidth,h/img.naturalHeight);
+  const iw=img.naturalWidth*k,ih=img.naturalHeight*k;
+  ctx.globalAlpha=$("fade").value/100;
+  ctx.drawImage(img,(w-iw)/2,(h-ih)/2,iw,ih);
+  ctx.globalAlpha=1;
+  if(!found){$("score").value=0;$("status").textContent="Step into the frame.";return;}
   const pts=toPoints(found,w,h,mirror);
   let total=0,count=0,worst=null,low=101;
   for(const [a,b,name] of SEGMENTS){
@@ -137,15 +142,9 @@ function loop(now){
   const score=Math.round(total/count);
   $("score").value=score;
   if(mirror&&worst)worst=worst.replace(/left|right/,m=>m==="left"?"right":"left");
-  // Every part must be reasonably close, not only the average
-  if(score>=MATCH&&low>=60){
-    held+=dt;
-    $("status").textContent=`Hold still… ${Math.ceil((HOLD-held)/500)}`;
-    if(held>=HOLD)capture(w,h,mirror);
-  }else{
-    held=0;
-    $("status").textContent=`${score}% match. Adjust your ${worst}.`;
-  }
+  // All lines green (75 or more) takes the photo at once
+  if(low>=75)capture(w,h,mirror);
+  else $("status").textContent=`${score}% match. Adjust your ${worst}.`;
 }
 
 function capture(w,h,mirror){
@@ -159,3 +158,4 @@ function capture(w,h,mirror){
 </script>
 </body>
 </html>
+
